@@ -113,9 +113,28 @@ public final class MainHook implements IXposedHookLoadPackage {
                 for (int i=0;i<done;i++) { ACTIVE_LENSES.remove(keys.get(i)); keys.get(i).setBackground(originals.get(i)); }
                 throw fail;
             }
+            // Only replace a full-screen PIN root's empty/flat background.
+            // Never cover a different bouncer, its controls, or its window.
+            Drawable previousBackdrop=root.getBackground();
+            BlurBackdrop backdrop=new BlurBackdrop(root);
             WallpaperSource.load(root.getContext(), bitmap -> {
                 if (!root.isAttachedToWindow()) return;
                 for (LiquidLens lens : lenses) lens.setWallpaper(bitmap);
+                android.util.DisplayMetrics dm=new android.util.DisplayMetrics();
+                if(root.getDisplay()!=null) root.getDisplay().getRealMetrics(dm);
+                else dm.setTo(root.getResources().getDisplayMetrics());
+                if(bitmap!=null && root.getWidth()>=dm.widthPixels*0.88f &&
+                        root.getHeight()>=dm.heightPixels*0.80f &&
+                        root.getBackground()==previousBackdrop &&
+                        (previousBackdrop==null || previousBackdrop instanceof android.graphics.drawable.ColorDrawable)){
+                    backdrop.setWallpaper(bitmap);
+                    int l=root.getPaddingLeft(),t=root.getPaddingTop(),rr=root.getPaddingRight(),b=root.getPaddingBottom();
+                    root.setBackground(backdrop);
+                    root.setPadding(l,t,rr,b);
+                    XposedBridge.log("PinLiquid: full-screen wallpaper blur layer installed");
+                }else{
+                    XposedBridge.log("PinLiquid: native bouncer backdrop retained");
+                }
             });
             final ViewTreeObserver.OnPreDrawListener observer = new ViewTreeObserver.OnPreDrawListener() {
                 boolean shown;
@@ -124,6 +143,7 @@ public final class MainHook implements IXposedHookLoadPackage {
                     if (visible && !shown) {
                         for (int i=0;i<lenses.size();i++) lenses.get(i).reveal((i/3)*22L);
                     }
+                    if(visible) DotStyle.apply(root);
                     shown = visible;
                     return true;
                 }
@@ -134,6 +154,10 @@ public final class MainHook implements IXposedHookLoadPackage {
                 @Override public void onViewDetachedFromWindow(View v) {
                     if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnPreDrawListener(observer);
                     for (int i=0;i<lenses.size();i++) { ACTIVE_LENSES.remove(keys.get(i)); lenses.get(i).stop(); }
+                    if(root.getBackground()==backdrop){
+                        int l=root.getPaddingLeft(),t=root.getPaddingTop(),rr=root.getPaddingRight(),b=root.getPaddingBottom();
+                        root.setBackground(previousBackdrop);root.setPadding(l,t,rr,b);
+                    }
                     v.removeOnAttachStateChangeListener(this);
                 }
             });

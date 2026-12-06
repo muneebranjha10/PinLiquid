@@ -17,3 +17,9 @@ English module metadata. System messages follow the device's system language. Th
 
 ## 1.1 renderer repair
 Circular specialization of GlassLock v5's original OneGlass lens parameters: refraction height 0.16 diameter, amount -0.483 diameter, lens exponent 1.73, 400px wallpaper sample and saturation 1.37. One time-adjusted spring uses the original 0.20 force / 0.74 damping; the stock key foreground recoil and state animator are removed where applicable. Samsung style refreshes reapply the lens. No changes to PIN entry or verification. This is wallpaper refraction, not live composited screen refraction. If the wallpaper or AGSL cannot be used, LSPosed logs identify the fallback; there is no claim of on-device verification.
+
+## 1.2 backdrop and dot styling
+- Optional native same-render-target backdrop shader on firmware exposing RenderNode.setBackdropRenderEffect (Android API 37.2 public API). No screenshots, screen readback, or security changes. Separate wallpaper surfaces may not be part of that backdrop; no universal live wallpaper claim.
+- Stronger wallpaper-only dark blur fallback, installed behind the PIN screen only if its root fills the display and has a flat/empty background. Otherwise retains Samsung's background.
+- Smaller visual dot styling for native PinShapeHintingView/PinShapeNonHintingView images; native placeholder/filled states and animations remain intact. Other Samsung dot implementations retain their existing rendering. Previous decorative wrong-PIN cascade is retained.
+- Same single key spring. Check LSPosed logs for native backdrop availability, wallpaper fallback and full-screen blur installation. On-device validation is required.

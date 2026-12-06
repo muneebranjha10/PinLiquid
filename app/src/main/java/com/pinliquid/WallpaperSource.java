@@ -24,6 +24,16 @@ final class WallpaperSource {
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static Bitmap cached;
     private static long at;
+    private static Bitmap soften(Bitmap input) {
+        int w=42,h=Math.max(1,Math.round(w*input.getHeight()/(float)input.getWidth()));
+        Bitmap tiny=Bitmap.createScaledBitmap(input,w,h,true);
+        Bitmap soft=Bitmap.createBitmap(input.getWidth(),input.getHeight(),Bitmap.Config.ARGB_8888);
+        Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);
+        ColorMatrix cm=new ColorMatrix(new float[]{0.64f,0,0,0,0, 0,0.64f,0,0,0, 0,0,0.64f,0,0, 0,0,0,1,0});
+        p.setColorFilter(new ColorMatrixColorFilter(cm));
+        new Canvas(soft).drawBitmap(tiny,null,new android.graphics.Rect(0,0,soft.getWidth(),soft.getHeight()),p);
+        return soft;
+    }
     static void load(Context context, Callback cb) {
         Context ctx = context.getApplicationContext();
         if (ctx == null) ctx = context;
@@ -52,8 +62,8 @@ final class WallpaperSource {
                     Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);
                     p.setColorFilter(new ColorMatrixColorFilter(sat));
                     new Canvas(out).drawBitmap(small,0,0,p);
-                    cached=out;
-                    XposedBridge.log("PinLiquid: real wallpaper sample ready "+w+"x"+h);
+                    cached=soften(out);
+                    XposedBridge.log("PinLiquid: dark soft wallpaper sample ready "+w+"x"+h);
                 } else {
                     cached=null;
                     XposedBridge.log("PinLiquid: wallpaper unavailable; transparent edge-only fallback (no refraction)");

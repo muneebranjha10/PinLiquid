@@ -63,6 +63,7 @@ final class LiquidLens extends Drawable {
     private final Paint fallback=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] location=new int[2];
     private RuntimeShader shader;
+    private final LiveBackdrop live;
     private Bitmap wallpaper;
     private float position,velocity,target,entrance=1f;
     private long last;
@@ -92,6 +93,7 @@ final class LiquidLens extends Drawable {
 
     LiquidLens(View host){
         this.host=host;
+        live=LiveBackdrop.create();
         try{
             shader=new RuntimeShader(AGSL);
             Bitmap neutral=Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888);
@@ -147,6 +149,21 @@ final class LiquidLens extends Drawable {
         float radius=Math.min(bounds.width(),bounds.height())*0.40f
             *(1f+0.10f*position)*(0.88f+0.12f*entrance);
         if(radius<=0)return;
+        float px=Math.max(1f,host.getResources().getDisplayMetrics().density);
+        // Native compositing path: warp the backdrop in place without capturing
+        // any screen or credential content. Keep the face visible on a target
+        // with transparent/external wallpaper layers.
+        if(live!=null && live.draw(canvas,bounds.width(),bounds.height(),x,y,radius,px,p,entrance)){
+            fallback.setStyle(Paint.Style.FILL);
+            fallback.setShader(null);
+            fallback.setColor(Color.argb((int)((15+65*p)*entrance*alpha/255f),255,255,255));
+            canvas.drawCircle(x,y,radius,fallback);
+            fallback.setStyle(Paint.Style.STROKE);
+            fallback.setStrokeWidth(Math.max(1f,px*0.65f));
+            fallback.setColor(Color.argb((int)(95*entrance*alpha/255f),255,255,255));
+            canvas.drawCircle(x,y,radius-1,fallback);
+            return;
+        }
         if(shader!=null && canvas.isHardwareAccelerated()){
             try{
                 host.getLocationOnScreen(location);
@@ -156,7 +173,7 @@ final class LiquidLens extends Drawable {
                 float scale=wallpaper==null?1f:Math.max(m.widthPixels/(float)wallpaper.getWidth(),m.heightPixels/(float)wallpaper.getHeight());
                 float ox=wallpaper==null?0:(m.widthPixels-wallpaper.getWidth()*scale)/2f;
                 float oy=wallpaper==null?0:(m.heightPixels-wallpaper.getHeight()*scale)/2f;
-                float px=Math.max(1f,Math.min(m.widthPixels,m.heightPixels)/393f);
+                px=Math.max(1f,Math.min(m.widthPixels,m.heightPixels)/393f);
                 shader.setFloatUniform("center",x,y);
                 shader.setFloatUniform("radius",radius);
                 shader.setFloatUniform("screenOrigin",location[0],location[1]);
