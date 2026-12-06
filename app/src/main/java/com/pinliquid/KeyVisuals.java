@@ -23,7 +23,7 @@ final class KeyVisuals {
     private String label;
     KeyVisuals(View key) {
         this.key=key;
-        ink.setTypeface(Typeface.create("sans-serif",400,false));
+        ink.setTypeface(Typeface.create(Typeface.create("sans-serif",Typeface.NORMAL),400,false));
         ink.setTextAlign(Paint.Align.CENTER);
     }
     static float baseRadius(View key,int width,int height) {
