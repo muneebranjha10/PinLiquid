@@ -40,6 +40,7 @@ public final class MainHook implements IXposedHookLoadPackage {
         if (isStockRecoil(key.getForeground())) key.setForeground(null);
         // Samsung's visual state animator must not compete with the lens spring.
         if (key.getStateListAnimator() != null) key.setStateListAnimator(null);
+        lens.visuals.style();
     }
     private static void installStyleHook(ClassLoader loader) {
         try {
@@ -77,6 +78,24 @@ public final class MainHook implements IXposedHookLoadPackage {
                             @Override public void onViewDetachedFromWindow(View v) {}
                         });
                         if (root.isAttachedToWindow()) root.post(() -> start(root));
+                    }
+                });
+                // Re-trigger entrance for native bouncer opening even if the view is reused.
+                XposedBridge.hookAllMethods(c,"startAppearAnimation",new XC_MethodHook(){
+                    @Override protected void afterHookedMethod(MethodHookParam param){
+                        if(param.hasThrowable() || !(param.thisObject instanceof ViewGroup))return;
+                        ViewGroup root=(ViewGroup)param.thisObject;
+                        if(!REGISTERED.containsKey(root))return;
+                        root.post(()->{
+                            try{
+                                ArrayList<View> keys=new ArrayList<>();collect(root,keys);
+                                for(int i=0;i<keys.size();i++){
+                                    java.lang.ref.WeakReference<LiquidLens> ref=ACTIVE_LENSES.get(keys.get(i));
+                                    LiquidLens lens=ref==null?null:ref.get();
+                                    if(lens!=null)lens.reveal((i/3)*20L+(i%3)*8L);
+                                }
+                            }catch(Throwable t){XposedBridge.log("PinLiquid: opening visual "+t);}
+                        });
                     }
                 });
                 XposedBridge.log("PinLiquid: registered " + name);
@@ -139,11 +158,15 @@ public final class MainHook implements IXposedHookLoadPackage {
             final ViewTreeObserver.OnPreDrawListener observer = new ViewTreeObserver.OnPreDrawListener() {
                 boolean shown;
                 @Override public boolean onPreDraw() {
-                    boolean visible = root.isShown() && root.getAlpha() > 0.01f;
+                    boolean visible = root.isShown() && root.getWindowVisibility()==View.VISIBLE && root.getAlpha() > 0.01f;
+                    for(View a=root;visible && a.getParent() instanceof View;){a=(View)a.getParent();visible=a.getAlpha()>0.01f;}
                     if (visible && !shown) {
-                        for (int i=0;i<lenses.size();i++) lenses.get(i).reveal((i/3)*22L);
+                        for (int i=0;i<lenses.size();i++) lenses.get(i).reveal((i/3)*20L+(i%3)*8L);
                     }
-                    if(visible) DotStyle.apply(root);
+                    if(visible) {
+                        try { for(LiquidLens lens:lenses)lens.visuals.center(); DotStyle.apply(root); }
+                        catch(Throwable t){XposedBridge.log("PinLiquid: label alignment unavailable "+t);}
+                    }
                     shown = visible;
                     return true;
                 }

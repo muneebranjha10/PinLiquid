@@ -41,7 +41,7 @@ final class LiquidLens extends Drawable {
             if(t<rh) p+=n*circleMap(1.0-t/rh)*(-radius*0.966);
             half3 c=content.eval((p+screenOrigin-wallpaperOrigin)/max(wallpaperScale,0.001)).rgb;
             c=half3(clamp(float3(c)*0.97+0.02,0.0,1.0));
-            c=mix(c,half3(1.0),half(0.12+0.40*press));
+            c=mix(c,half3(1.0),half(0.12+0.67*press));
             float g=0.39*lit*exp(-t/max(3.57*px,0.001));
             c=half3(1.0)-(half3(1.0)-c)*half(1.0-g);
             float w=mix(0.52,1.0,lit)*clamp(1.0-abs(t-0.88*px)/max(1.0,2.12*px),0.0,1.0);
@@ -51,7 +51,7 @@ final class LiquidLens extends Drawable {
             float inside=clamp(0.5-sd,0.0,1.0);
             float a=inside*reveal;
             if(hasWallpaper<0.5) {
-                float clearAlpha=clamp(0.07+0.22*press+0.32*g+0.52*w,0.0,1.0);
+                float clearAlpha=clamp(0.07+0.48*press+0.32*g+0.52*w,0.0,1.0);
                 return half4(half3(a*clearAlpha),half(a*clearAlpha));
             }
             return mix(half4(0.0,0.0,0.0,half(dl*reveal)),
@@ -59,13 +59,16 @@ final class LiquidLens extends Drawable {
         }
         """;
     private final View host;
+    final KeyVisuals visuals;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final Paint fallback=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] location=new int[2];
     private RuntimeShader shader;
     private final LiveBackdrop live;
     private Bitmap wallpaper;
-    private float position,velocity,target,entrance=1f;
+    private float position,velocity,target,entrance=1f,entranceScale=1f;
+    private long pressedAt;
+    private final Runnable release=()->{target=0f;startSpring();};
     private long last;
     private boolean down,running;
     private int alpha=255;
@@ -93,6 +96,7 @@ final class LiquidLens extends Drawable {
 
     LiquidLens(View host){
         this.host=host;
+        visuals=new KeyVisuals(host);
         live=LiveBackdrop.create();
         try{
             shader=new RuntimeShader(AGSL);
@@ -116,18 +120,32 @@ final class LiquidLens extends Drawable {
     }
     void reveal(long delay){
         if(opening!=null)opening.cancel();
-        if(!ValueAnimator.areAnimatorsEnabled()){entrance=1;invalidateSelf();return;}
-        entrance=0;
+        visuals.style();
+        if(!ValueAnimator.areAnimatorsEnabled()){
+            entrance=1;entranceScale=1;visuals.reset();invalidateSelf();return;
+        }
+        entrance=0;entranceScale=0.74f;
+        visuals.entrance(0f,entranceScale);
         opening=ValueAnimator.ofFloat(0f,1f);
-        opening.setStartDelay(delay);opening.setDuration(240);
-        opening.setInterpolator(new DecelerateInterpolator(1.7f));
-        opening.addUpdateListener(a->{entrance=(Float)a.getAnimatedValue();invalidateSelf();});
-        opening.start();
+        opening.setStartDelay(delay);opening.setDuration(430L);
+        opening.setInterpolator(new android.view.animation.LinearInterpolator());
+        opening.addUpdateListener(a->{
+            float t=(Float)a.getAnimatedValue();
+            entrance=Math.min(1f,t*5f);
+            entranceScale= t>=1f?1f:(float)(1.0-0.26*Math.exp(-5.0*t)*Math.cos(12.0*t));
+            visuals.entrance(entrance,entranceScale);
+            invalidateSelf();
+        });
+        opening.start();invalidateSelf();
     }
     void stop(){
-        running=false;host.removeCallbacks(frame);
+        running=false;host.removeCallbacks(frame);host.removeCallbacks(release);
         if(opening!=null)opening.cancel();
-        position=0;velocity=0;target=0;down=false;entrance=1;invalidateSelf();
+        position=0;velocity=0;target=0;down=false;entrance=1;entranceScale=1;visuals.reset();invalidateSelf();
+    }
+    private void startSpring(){
+        if(!ValueAnimator.areAnimatorsEnabled()){position=target;velocity=0;invalidateSelf();return;}
+        if(!running){running=true;last=SystemClock.uptimeMillis();host.postOnAnimation(frame);}
     }
     @Override public boolean isStateful(){return true;}
     @Override protected boolean onStateChange(int[] state){
@@ -135,19 +153,28 @@ final class LiquidLens extends Drawable {
         for(int s:state){if(s==android.R.attr.state_pressed)pressed=true;if(s==android.R.attr.state_enabled)enabled=true;}
         pressed &= enabled;
         if(pressed==down)return false;
-        down=pressed;target=down?1f:0f;
-        if(!ValueAnimator.areAnimatorsEnabled()){position=target;velocity=0;invalidateSelf();return true;}
-        // Ensure even a very brief tap creates a visible elastic pulse.
-        if(down && position<0.12f)velocity=Math.max(velocity,0.18f);
-        if(!running){running=true;last=SystemClock.uptimeMillis();host.postOnAnimation(frame);}
+        down=pressed;
+        host.removeCallbacks(release);
+        if(down){
+            pressedAt=SystemClock.uptimeMillis();target=1f;
+            if(position<0.12f)velocity=Math.max(velocity,0.24f);
+            startSpring();
+        }else{
+            // Keep a short tap visible, but a real hold remains expanded
+            // until native state_pressed is released. No touch interception.
+            long delay=ValueAnimator.areAnimatorsEnabled()?Math.max(0L,100L-(SystemClock.uptimeMillis()-pressedAt)):0L;
+            if(delay>0)host.postDelayed(release,delay);
+            else{target=0f;startSpring();}
+        }
         invalidateSelf();return true;
     }
     @Override public void draw(Canvas canvas){
         Rect bounds=getBounds();if(bounds.isEmpty())return;
         float p=Math.max(0f,Math.min(1f,position));
         float x=bounds.exactCenterX(),y=bounds.exactCenterY();
-        float radius=Math.min(bounds.width(),bounds.height())*0.40f
-            *(1f+0.10f*position)*(0.88f+0.12f*entrance);
+        float radius=KeyVisuals.baseRadius(host,bounds.width(),bounds.height())
+            *(1f+0.14f*position)*entranceScale;
+        radius=Math.min(radius,Math.min(bounds.width(),bounds.height())*0.49f);
         if(radius<=0)return;
         float px=Math.max(1f,host.getResources().getDisplayMetrics().density);
         // Native compositing path: warp the backdrop in place without capturing
@@ -156,7 +183,7 @@ final class LiquidLens extends Drawable {
         if(live!=null && live.draw(canvas,bounds.width(),bounds.height(),x,y,radius,px,p,entrance)){
             fallback.setStyle(Paint.Style.FILL);
             fallback.setShader(null);
-            fallback.setColor(Color.argb((int)((15+65*p)*entrance*alpha/255f),255,255,255));
+            fallback.setColor(Color.argb((int)((15+125*p)*entrance*alpha/255f),255,255,255));
             canvas.drawCircle(x,y,radius,fallback);
             fallback.setStyle(Paint.Style.STROKE);
             fallback.setStrokeWidth(Math.max(1f,px*0.65f));
@@ -190,7 +217,7 @@ final class LiquidLens extends Drawable {
         }
         // No opaque grey disc when the real wallpaper or GPU is unavailable.
         fallback.setStyle(Paint.Style.FILL);fallback.setShader(null);
-        fallback.setColor(Color.argb((int)((18+65*p)*entrance*alpha/255f),255,255,255));
+        fallback.setColor(Color.argb((int)((18+135*p)*entrance*alpha/255f),255,255,255));
         canvas.drawCircle(x,y,radius,fallback);
         fallback.setStyle(Paint.Style.STROKE);fallback.setStrokeWidth(Math.max(1f,radius*0.018f));
         fallback.setColor(Color.argb((int)(120*entrance*alpha/255f),255,255,255));
