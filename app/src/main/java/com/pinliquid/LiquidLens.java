@@ -5,44 +5,57 @@ import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.util.DisplayMetrics;
 import android.view.View;
+import android.os.SystemClock;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
+import de.robv.android.xposed.XposedBridge;
 
 final class LiquidLens extends Drawable {
-    // The signed-distance circular lens follows GlassLock's refractive-edge design.
-    // Sample position is in wallpaper pixels, computed from the actual screen position.
+    // Circular specialization of the original GlassLock v5 / OneGlass LENS.
+    // Refraction height=.16*diameter; amount=-.483*diameter; exponent=1.73.
     private static final String AGSL = """
-        uniform shader wallpaper;
+        uniform shader content;
         uniform float2 center;
         uniform float radius;
         uniform float2 screenOrigin;
         uniform float2 wallpaperOrigin;
         uniform float wallpaperScale;
+        uniform float px;
         uniform float press;
         uniform float reveal;
         uniform float hasWallpaper;
+        float circleMap(float x) {
+            return 1.0-pow(max(1.0-pow(clamp(x,0.0,1.0),1.73),0.0),1.0/1.73);
+        }
         half4 main(float2 xy) {
-            float2 q=(xy-center)/max(radius,1.0);
+            float2 q=xy-center;
             float d=length(q);
-            float2 normal=q/max(d,0.001);
-            float inward=clamp(1.0-d,0.0,1.0);
-            float edge=1.0-smoothstep(0.0,0.30,inward);
-            float bend=1.0-sqrt(max(0.0,1.0-edge*edge));
-            float2 samplePos=xy+screenOrigin+normal*radius*bend*(0.23+0.17*press)
-                +(xy-center)*0.055;
-            half3 bg=wallpaper.eval((samplePos-wallpaperOrigin)/max(wallpaperScale,0.001)).rgb;
-            bg=mix(half3(0.17,0.18,0.21),bg,half(hasWallpaper));
-            float rim=exp(-pow((d-0.976)/0.018,2.0));
-            float light=pow(abs(dot(normal,float2(-0.45,-0.893))),4.0);
-            float inner=exp(-pow((d-0.89)/0.09,2.0))*light;
-            float halo=exp(-pow((d-0.87)/0.18,2.0))*0.055;
-            float white=0.075+rim*(0.18+0.45*light)+inner*0.12+halo;
-            float flash=press*(0.68+0.20*(1.0-d));
-            half3 rgb=mix(bg,half3(1.0),half(clamp(white+flash,0.0,0.95)));
-            float mask=1.0-smoothstep(0.98,1.01,d);
-            float opacity=mask*reveal*mix(0.24,0.83,hasWallpaper);
-            opacity=mix(opacity,mask*reveal,clamp(press,0.0,1.0)*0.65);
-            return half4(rgb*half(opacity),half(opacity));
+            float sd=d-radius;
+            float2 n=q/max(d,0.001);
+            float t=max(-sd,0.0);
+            float lit=pow(abs(n.y),4.6);
+            float side=pow(abs(n.x),4.0);
+            float dl=0.6*side*clamp(1.0-abs(sd-1.09*px)/max(1.0,1.5*px),0.0,1.0);
+            if(sd>0.5) return half4(0.0,0.0,0.0,half(dl*reveal*hasWallpaper));
+            float rh=max(1.0,radius*0.32);
+            float2 p=xy;
+            if(t<rh) p+=n*circleMap(1.0-t/rh)*(-radius*0.966);
+            half3 c=content.eval((p+screenOrigin-wallpaperOrigin)/max(wallpaperScale,0.001)).rgb;
+            c=half3(clamp(float3(c)*0.97+0.02,0.0,1.0));
+            c=mix(c,half3(1.0),half(0.12+0.40*press));
+            float g=0.39*lit*exp(-t/max(3.57*px,0.001));
+            c=half3(1.0)-(half3(1.0)-c)*half(1.0-g);
+            float w=mix(0.52,1.0,lit)*clamp(1.0-abs(t-0.88*px)/max(1.0,2.12*px),0.0,1.0);
+            half3 bright=half3(clamp(float3(c)*1.03+0.19,0.0,1.0));
+            c=mix(c,bright,half(w));
+            c*=half(1.0-dl);
+            float inside=clamp(0.5-sd,0.0,1.0);
+            float a=inside*reveal;
+            if(hasWallpaper<0.5) {
+                float clearAlpha=clamp(0.07+0.22*press+0.32*g+0.52*w,0.0,1.0);
+                return half4(half3(a*clearAlpha),half(a*clearAlpha));
+            }
+            return mix(half4(0.0,0.0,0.0,half(dl*reveal)),
+                       half4(c*half(reveal),half(reveal)),half(inside));
         }
         """;
     private final View host;
@@ -51,104 +64,119 @@ final class LiquidLens extends Drawable {
     private final int[] location=new int[2];
     private RuntimeShader shader;
     private Bitmap wallpaper;
-    private float pressure, entrance=1f;
-    private boolean down;
+    private float position,velocity,target,entrance=1f;
+    private long last;
+    private boolean down,running;
     private int alpha=255;
-    private ValueAnimator motion, opening;
+    private ValueAnimator opening;
+    private static boolean reportedFailure;
+    private final Runnable frame=new Runnable(){
+        @Override public void run(){
+            if(!running)return;
+            long now=SystemClock.uptimeMillis();
+            float frames=Math.min(3f,Math.max(0.25f,(now-last)/16.6667f));
+            last=now;
+            int steps=Math.max(1,(int)Math.ceil(frames));
+            float dt=frames/steps;
+            for(int i=0;i<steps;i++){
+                velocity=(velocity+(target-position)*0.20f*dt)*(float)Math.pow(0.74f,dt);
+                position+=velocity*dt;
+            }
+            if(Math.abs(velocity)<0.002f && Math.abs(target-position)<0.002f){
+                position=target;velocity=0;running=false;
+            }
+            invalidateSelf();
+            if(running)host.postOnAnimation(this);
+        }
+    };
 
-    LiquidLens(View host) {
+    LiquidLens(View host){
         this.host=host;
-        // Compile before the background is installed. Invalid AGSL safely falls back.
-        try {
+        try{
             shader=new RuntimeShader(AGSL);
             Bitmap neutral=Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888);
             neutral.eraseColor(0xff30343b);
-            shader.setInputShader("wallpaper",new BitmapShader(neutral,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP));
+            shader.setInputShader("content",new BitmapShader(neutral,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP));
             paint.setShader(shader);
-        } catch(Throwable t) { shader=null; paint.setShader(null); }
+        }catch(Throwable t){disableShader(t);}
     }
-    void setWallpaper(Bitmap b) {
+    private void disableShader(Throwable t){
+        shader=null;paint.setShader(null);
+        if(!reportedFailure){reportedFailure=true;XposedBridge.log("PinLiquid: AGSL unavailable: "+t);}
+    }
+    void setWallpaper(Bitmap b){
         wallpaper=b;
-        if(shader!=null && b!=null) {
-            try { shader.setInputShader("wallpaper",new BitmapShader(b,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)); }
-            catch(Throwable t) { shader=null; paint.setShader(null); }
+        if(shader!=null && b!=null){
+            try{shader.setInputShader("content",new BitmapShader(b,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP));}
+            catch(Throwable t){disableShader(t);}
         }
         invalidateSelf();
     }
-    void reveal(long delay) {
-        if(opening!=null) opening.cancel();
-        entrance=0f;
+    void reveal(long delay){
+        if(opening!=null)opening.cancel();
+        if(!ValueAnimator.areAnimatorsEnabled()){entrance=1;invalidateSelf();return;}
+        entrance=0;
         opening=ValueAnimator.ofFloat(0f,1f);
-        opening.setStartDelay(delay);
-        opening.setDuration(280);
+        opening.setStartDelay(delay);opening.setDuration(240);
         opening.setInterpolator(new DecelerateInterpolator(1.7f));
-        opening.addUpdateListener(a->{entrance=(Float)a.getAnimatedValue(); invalidateSelf();});
+        opening.addUpdateListener(a->{entrance=(Float)a.getAnimatedValue();invalidateSelf();});
         opening.start();
-        invalidateSelf();
     }
-    void stop() {
-        if(motion!=null) motion.cancel();
-        if(opening!=null) opening.cancel();
-        pressure=0; down=false; entrance=1;
+    void stop(){
+        running=false;host.removeCallbacks(frame);
+        if(opening!=null)opening.cancel();
+        position=0;velocity=0;target=0;down=false;entrance=1;invalidateSelf();
     }
     @Override public boolean isStateful(){return true;}
-    @Override protected boolean onStateChange(int[] state) {
-        boolean pressed=false, enabled=false;
-        for(int s:state) {
-            if(s==android.R.attr.state_pressed) pressed=true;
-            if(s==android.R.attr.state_enabled) enabled=true;
-        }
+    @Override protected boolean onStateChange(int[] state){
+        boolean pressed=false,enabled=false;
+        for(int s:state){if(s==android.R.attr.state_pressed)pressed=true;if(s==android.R.attr.state_enabled)enabled=true;}
         pressed &= enabled;
         if(pressed==down)return false;
-        down=pressed;
-        if(motion!=null)motion.cancel();
-        motion=ValueAnimator.ofFloat(pressure,down?1f:0f);
-        motion.setDuration(down?115:340);
-        motion.setInterpolator(down?new DecelerateInterpolator(1.6f):new OvershootInterpolator(0.85f));
-        motion.addUpdateListener(a->{pressure=(Float)a.getAnimatedValue();invalidateSelf();});
-        motion.start();
-        return true;
+        down=pressed;target=down?1f:0f;
+        if(!ValueAnimator.areAnimatorsEnabled()){position=target;velocity=0;invalidateSelf();return true;}
+        // Ensure even a very brief tap creates a visible elastic pulse.
+        if(down && position<0.12f)velocity=Math.max(velocity,0.18f);
+        if(!running){running=true;last=SystemClock.uptimeMillis();host.postOnAnimation(frame);}
+        invalidateSelf();return true;
     }
-    @Override public void draw(Canvas canvas) {
-        Rect bounds=getBounds();
-        if(bounds.isEmpty())return;
-        float p=Math.max(0f,Math.min(1f,pressure));
-        float x=bounds.exactCenterX(), y=bounds.exactCenterY();
-        float radius=Math.min(bounds.width(),bounds.height())*0.44f
-                *(1f+0.105f*pressure)*(0.80f+0.20f*entrance);
+    @Override public void draw(Canvas canvas){
+        Rect bounds=getBounds();if(bounds.isEmpty())return;
+        float p=Math.max(0f,Math.min(1f,position));
+        float x=bounds.exactCenterX(),y=bounds.exactCenterY();
+        float radius=Math.min(bounds.width(),bounds.height())*0.40f
+            *(1f+0.10f*position)*(0.88f+0.12f*entrance);
         if(radius<=0)return;
-        if(shader!=null && canvas.isHardwareAccelerated()) {
-            try {
+        if(shader!=null && canvas.isHardwareAccelerated()){
+            try{
                 host.getLocationOnScreen(location);
-                DisplayMetrics metrics=new DisplayMetrics();
-                if(host.getDisplay()!=null)host.getDisplay().getRealMetrics(metrics);
-                else metrics.setTo(host.getResources().getDisplayMetrics());
-                float scale=wallpaper==null?1f:Math.max(metrics.widthPixels/(float)wallpaper.getWidth(),
-                    metrics.heightPixels/(float)wallpaper.getHeight());
-                float ox=wallpaper==null?0f:(metrics.widthPixels-wallpaper.getWidth()*scale)/2f;
-                float oy=wallpaper==null?0f:(metrics.heightPixels-wallpaper.getHeight()*scale)/2f;
+                DisplayMetrics m=new DisplayMetrics();
+                if(host.getDisplay()!=null)host.getDisplay().getRealMetrics(m);
+                else m.setTo(host.getResources().getDisplayMetrics());
+                float scale=wallpaper==null?1f:Math.max(m.widthPixels/(float)wallpaper.getWidth(),m.heightPixels/(float)wallpaper.getHeight());
+                float ox=wallpaper==null?0:(m.widthPixels-wallpaper.getWidth()*scale)/2f;
+                float oy=wallpaper==null?0:(m.heightPixels-wallpaper.getHeight()*scale)/2f;
+                float px=Math.max(1f,Math.min(m.widthPixels,m.heightPixels)/393f);
                 shader.setFloatUniform("center",x,y);
                 shader.setFloatUniform("radius",radius);
                 shader.setFloatUniform("screenOrigin",location[0],location[1]);
                 shader.setFloatUniform("wallpaperOrigin",ox,oy);
                 shader.setFloatUniform("wallpaperScale",scale);
+                shader.setFloatUniform("px",px);
                 shader.setFloatUniform("press",p);
                 shader.setFloatUniform("reveal",entrance);
                 shader.setFloatUniform("hasWallpaper",wallpaper==null?0f:1f);
                 paint.setAlpha(alpha);
-                canvas.drawCircle(x,y,radius*1.02f,paint);
+                canvas.drawCircle(x,y,radius+4f*px,paint);
                 return;
-            } catch(Throwable t){shader=null;paint.setShader(null);}
+            }catch(Throwable t){disableShader(t);}
         }
-        // Fail-safe translucent surface for unsupported GPU or unavailable wallpaper.
-        int a=(int)((35+165*p)*entrance*alpha/255f);
-        fallback.setStyle(Paint.Style.FILL);
-        fallback.setShader(null);
-        fallback.setColor(Color.argb(a,255,255,255));
+        // No opaque grey disc when the real wallpaper or GPU is unavailable.
+        fallback.setStyle(Paint.Style.FILL);fallback.setShader(null);
+        fallback.setColor(Color.argb((int)((18+65*p)*entrance*alpha/255f),255,255,255));
         canvas.drawCircle(x,y,radius,fallback);
-        fallback.setStyle(Paint.Style.STROKE);
-        fallback.setStrokeWidth(Math.max(1f,radius*0.018f));
-        fallback.setColor(Color.argb((int)(100*entrance*alpha/255f),255,255,255));
+        fallback.setStyle(Paint.Style.STROKE);fallback.setStrokeWidth(Math.max(1f,radius*0.018f));
+        fallback.setColor(Color.argb((int)(120*entrance*alpha/255f),255,255,255));
         canvas.drawCircle(x,y,radius-1,fallback);
     }
     @Override public void setAlpha(int a){alpha=a;invalidateSelf();}

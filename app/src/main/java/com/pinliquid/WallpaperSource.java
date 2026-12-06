@@ -7,6 +7,11 @@ import android.os.Environment;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import de.robv.android.xposed.XposedBridge;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -38,15 +43,20 @@ final class WallpaperSource {
                     }
                 } catch (Throwable ignored) {}
                 if (raw != null) {
-                    // Two-step resampling softens the wallpaper without retaining a full-size bitmap.
-                    int w = Math.min(180, raw.getWidth());
-                    int h = Math.max(1, Math.round(w * raw.getHeight() / (float)raw.getWidth()));
-                    Bitmap small = Bitmap.createScaledBitmap(raw, w, h, true);
-                    int tw=Math.max(1,w/2), th=Math.max(1,h/2);
-                    Bitmap blur=Bitmap.createScaledBitmap(small,tw,th,true);
-                    cached=Bitmap.createScaledBitmap(blur,w,h,true);
+                    // Original GlassLock v5 wallpaper preparation: 400px and 1.37 saturation.
+                    int w=400;
+                    int h=Math.max(1,Math.round(w*raw.getHeight()/(float)raw.getWidth()));
+                    Bitmap small=Bitmap.createScaledBitmap(raw,w,h,true);
+                    Bitmap out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+                    ColorMatrix sat=new ColorMatrix();sat.setSaturation(1.37f);
+                    Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);
+                    p.setColorFilter(new ColorMatrixColorFilter(sat));
+                    new Canvas(out).drawBitmap(small,0,0,p);
+                    cached=out;
+                    XposedBridge.log("PinLiquid: real wallpaper sample ready "+w+"x"+h);
                 } else {
                     cached=null;
+                    XposedBridge.log("PinLiquid: wallpaper unavailable; transparent edge-only fallback (no refraction)");
                 }
                 at=now;
             }
