@@ -26,6 +26,52 @@ public final class MainHook implements IXposedHookLoadPackage {
     private static final Map<View, Boolean> REGISTERED =
         Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, java.lang.ref.WeakReference<LiquidLens>> ACTIVE_LENSES = new WeakHashMap<>();
+    private static final Map<View,Long> LAST_OPEN = new WeakHashMap<>();
+    private static void playOpening(ViewGroup root) {
+        if(!root.isAttachedToWindow())return;
+        ArrayList<View> keys=new ArrayList<>();collect(root,keys);
+        if(keys.size()!=10)return;
+        for(View key:keys){
+            java.lang.ref.WeakReference<LiquidLens> ref=ACTIVE_LENSES.get(key);
+            if(ref==null || ref.get()==null || key.getWidth()<=0 || key.getHeight()<=0)return;
+        }
+        long now=android.os.SystemClock.uptimeMillis();
+        Long last=LAST_OPEN.get(root);
+        if(last!=null && now-last<300L)return;
+        LAST_OPEN.put(root,now);
+        // The order is geometric, not derived from entered PIN data.
+        // The native hierarchy can be inflated in a different child order.
+        keys.sort((a,b)->{
+            int[] aa=new int[2],bb=new int[2];
+            a.getLocationInWindow(aa);b.getLocationInWindow(bb);
+            int threshold=Math.max(1,Math.min(a.getHeight(),b.getHeight())/2);
+            if(Math.abs(aa[1]-bb[1])>threshold)return Integer.compare(aa[1],bb[1]);
+            return Integer.compare(aa[0],bb[0]);
+        });
+        for(int i=0;i<keys.size();i++){
+            LiquidLens lens=ACTIVE_LENSES.get(keys.get(i)).get();
+            if(lens!=null)lens.reveal(i/3,i==9?1:i%3);
+        }
+        XposedBridge.log("PinLiquid: full keypad opening wave");
+    }
+    private static void requestOpening(ViewGroup root) {
+        root.post(()->{try{playOpening(root);}catch(Throwable t){XposedBridge.log("PinLiquid: opening wave "+t);}});
+    }
+    private static void installControllerOpening(ClassLoader loader){
+        try{
+            Class<?> c=XposedHelpers.findClass("com.android.keyguard.KeyguardSecPinViewController",loader);
+            XposedHelpers.findAndHookMethod(c,"startAppearAnimation",new XC_MethodHook(){
+                @Override protected void afterHookedMethod(MethodHookParam p){
+                    if(p.hasThrowable())return;
+                    try{
+                        Object view=XposedHelpers.getObjectField(p.thisObject,"mView");
+                        if(view instanceof ViewGroup)requestOpening((ViewGroup)view);
+                    }catch(Throwable t){XposedBridge.log("PinLiquid: controller root unavailable "+t);}
+                }
+            });
+            XposedBridge.log("PinLiquid: Samsung controller appearance hook installed");
+        }catch(Throwable t){XposedBridge.log("PinLiquid: controller appearance hook unavailable "+t);}
+    }
     private static boolean isStockRecoil(Drawable d) {
         return d != null && (d instanceof android.graphics.drawable.RippleDrawable
             || d.getClass().getSimpleName().equals("SeslRecoilDrawable"));
@@ -62,6 +108,7 @@ public final class MainHook implements IXposedHookLoadPackage {
         if (!"com.android.systemui".equals(p.packageName)) return;
         ErrorWave.install(p.classLoader, REGISTERED);
         installStyleHook(p.classLoader);
+        installControllerOpening(p.classLoader);
         for (String name : ROOTS) {
             try {
                 Class<?> c = XposedHelpers.findClassIfExists(name, p.classLoader);
@@ -86,16 +133,7 @@ public final class MainHook implements IXposedHookLoadPackage {
                         if(param.hasThrowable() || !(param.thisObject instanceof ViewGroup))return;
                         ViewGroup root=(ViewGroup)param.thisObject;
                         if(!REGISTERED.containsKey(root))return;
-                        root.post(()->{
-                            try{
-                                ArrayList<View> keys=new ArrayList<>();collect(root,keys);
-                                for(int i=0;i<keys.size();i++){
-                                    java.lang.ref.WeakReference<LiquidLens> ref=ACTIVE_LENSES.get(keys.get(i));
-                                    LiquidLens lens=ref==null?null:ref.get();
-                                    if(lens!=null)lens.reveal((i/3)*20L+(i%3)*8L);
-                                }
-                            }catch(Throwable t){XposedBridge.log("PinLiquid: opening visual "+t);}
-                        });
+                        requestOpening(root);
                     }
                 });
                 XposedBridge.log("PinLiquid: registered " + name);
@@ -161,12 +199,13 @@ public final class MainHook implements IXposedHookLoadPackage {
                     boolean visible = root.isShown() && root.getWindowVisibility()==View.VISIBLE && root.getAlpha() > 0.01f;
                     for(View a=root;visible && a.getParent() instanceof View;){a=(View)a.getParent();visible=a.getAlpha()>0.01f;}
                     if (visible && !shown) {
-                        for (int i=0;i<lenses.size();i++) lenses.get(i).reveal((i/3)*20L+(i%3)*8L);
+                        playOpening(root);
                     }
                     if(visible) {
-                        try { for(LiquidLens lens:lenses)lens.visuals.center(); DotStyle.apply(root); }
+                        try { DotStyle.apply(root); }
                         catch(Throwable t){XposedBridge.log("PinLiquid: label alignment unavailable "+t);}
                     }
+                    if(!visible && shown) LAST_OPEN.remove(root);
                     shown = visible;
                     return true;
                 }
@@ -177,6 +216,7 @@ public final class MainHook implements IXposedHookLoadPackage {
                 @Override public void onViewDetachedFromWindow(View v) {
                     if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnPreDrawListener(observer);
                     for (int i=0;i<lenses.size();i++) { ACTIVE_LENSES.remove(keys.get(i)); lenses.get(i).stop(); }
+                    LAST_OPEN.remove(root);
                     if(root.getBackground()==backdrop){
                         int l=root.getPaddingLeft(),t=root.getPaddingTop(),rr=root.getPaddingRight(),b=root.getPaddingBottom();
                         root.setBackground(previousBackdrop);root.setPadding(l,t,rr,b);

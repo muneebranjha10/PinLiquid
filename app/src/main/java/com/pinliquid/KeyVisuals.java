@@ -1,28 +1,34 @@
 package com.pinliquid;
 
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import java.util.ArrayList;
 
-/** Styles only the native, static keypad labels. Never touches the credential field. */
+/** Paint the existing static keypad label at the optical center, without changing its semantics. */
 final class KeyVisuals {
     private final View key;
+    private final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+    private final Rect glyphBounds=new Rect();
     private TextView digit;
-    private float lastSize=-1;
-    private final int[] keyPos=new int[2], digitPos=new int[2];
-
-    KeyVisuals(View key) { this.key=key; }
-
+    private ColorStateList originalColor;
+    private final ArrayList<TextView> letters=new ArrayList<>();
+    private final ArrayList<Integer> originalVisibility=new ArrayList<>();
+    private String label;
+    KeyVisuals(View key) {
+        this.key=key;
+        ink.setTypeface(Typeface.create("sans-serif",400,false));
+        ink.setTextAlign(Paint.Align.CENTER);
+    }
     static float baseRadius(View key,int width,int height) {
         float screen=key.getResources().getDisplayMetrics().widthPixels;
-        // Reference: 203px diameter on a 1080px wide portrait screen.
-        // Cap to the available native key cell; leave room for held expansion.
-        return Math.min(screen*0.094f,Math.min(width,height)*0.425f);
+        return Math.min(screen*0.094f,Math.min(width,height)*0.46f);
     }
     private static void texts(View v,ArrayList<TextView> out) {
         if(v instanceof TextView)out.add((TextView)v);
@@ -39,56 +45,54 @@ final class KeyVisuals {
         ArrayList<TextView> labels=new ArrayList<>();
         texts(key,labels);
         TextView found=null;
+        String value=null;
         for(TextView t:labels){
-            String id=idName(t);
             CharSequence s=t.getText();
-            // Only static labels inside native number keys, not password input.
-            if(id.equals("digit_text") || id.equals("digit") ||
-               (s!=null && s.length()==1 && Character.isDigit(s.charAt(0)))){
-                found=t;break;
+            if(s!=null && s.length()==1 && Character.isDigit(s.charAt(0))){
+                found=t;value=s.toString();
+                String id=idName(t);
+                if(id.equals("digit_text") || id.equals("digit"))break;
             }
         }
-        if(found==null)return;
-        digit=found;
+        if(found==null){restore();return;}
+        if(found!=digit){restore();digit=found;originalColor=digit.getTextColors();}
+        label=value;
+        // The native label stays in the hierarchy with its text and accessibility.
+        // Only its paint is transparent while the same static label is drawn by the lens.
+        if(digit.getCurrentTextColor()!=Color.TRANSPARENT){
+            originalColor=digit.getTextColors();digit.setTextColor(Color.TRANSPARENT);
+        }
         for(TextView t:labels){
             if(t==digit)continue;
             String id=idName(t);
             CharSequence s=t.getText();
             if(id.contains("klondike") || id.contains("letters") ||
                (s!=null && s.length()>0 && s.length()<=6 && s.toString().matches("[A-Za-z ]+"))){
+                if(!letters.contains(t)){letters.add(t);originalVisibility.add(t.getVisibility());}
                 if(t.getVisibility()!=View.GONE)t.setVisibility(View.GONE);
             }
         }
-        float diameter=baseRadius(key,key.getWidth(),key.getHeight())*2f;
-        if(diameter<=0)return;
-        // Reference glyph height is ~0.325 of diameter; the font em is ~0.44.
-        float size=diameter*0.445f;
-        if(Math.abs(size-lastSize)>0.5f || Math.abs(digit.getTextSize()-size)>0.5f){
-            digit.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
-            digit.setTextSize(TypedValue.COMPLEX_UNIT_PX,size);
-            lastSize=size;
+    }
+    void draw(Canvas canvas,float x,float y,float baseRadius,int alpha){
+        if(label==null || digit==null || baseRadius<=0 || digit.getCurrentTextColor()!=Color.TRANSPARENT)return;
+        // Match the reference's numeral ink height (not Android's font-size in sp).
+        // At 1080px screen width, a 203px lens has a ~66px high numeral.
+        ink.setTextSize(100f);
+        ink.getTextBounds("8",0,1,glyphBounds);
+        float em=100f*(baseRadius*2f*0.325f)/Math.max(1,glyphBounds.height());
+        ink.setTextSize(em);
+        ink.getTextBounds(label,0,label.length(),glyphBounds);
+        ink.setColor(Color.WHITE);
+        ink.setAlpha(Math.max(0,Math.min(255,alpha)));
+        canvas.drawText(label,x,y-(glyphBounds.top+glyphBounds.bottom)*0.5f,ink);
+    }
+    void restore(){
+        if(digit!=null && originalColor!=null && digit.getCurrentTextColor()==Color.TRANSPARENT)digit.setTextColor(originalColor);
+        for(int i=0;i<letters.size();i++){
+            TextView t=letters.get(i);
+            if(t.getVisibility()==View.GONE)t.setVisibility(originalVisibility.get(i));
         }
-        if(digit.getCurrentTextColor()!=Color.WHITE)digit.setTextColor(Color.WHITE);
-        digit.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));
-        digit.setIncludeFontPadding(false);
-        digit.setGravity(Gravity.CENTER);
-    }
-    void center() {
-        if(digit==null||digit.getWidth()==0||digit.getHeight()==0)return;
-        key.getLocationInWindow(keyPos);
-        digit.getLocationInWindow(digitPos);
-        float dx=keyPos[0]+key.getWidth()*0.5f-digitPos[0]-digit.getWidth()*0.5f;
-        float dy=keyPos[1]+key.getHeight()*0.5f-digitPos[1]-digit.getHeight()*0.5f;
-        // Native parent transforms are retained. Only shift the label inside its key.
-        if(Math.abs(dx)>1f)digit.setTranslationX(digit.getTranslationX()+dx);
-        if(Math.abs(dy)>1f)digit.setTranslationY(digit.getTranslationY()+dy);
-    }
-    void entrance(float alpha,float scale) {
-        if(digit==null)return;
-        digit.setAlpha(Math.max(0f,Math.min(1f,alpha)));
-        digit.setScaleX(scale);digit.setScaleY(scale);
-    }
-    void reset() {
-        if(digit!=null){digit.setAlpha(1f);digit.setScaleX(1f);digit.setScaleY(1f);}
+        letters.clear();originalVisibility.clear();
+        digit=null;originalColor=null;label=null;
     }
 }

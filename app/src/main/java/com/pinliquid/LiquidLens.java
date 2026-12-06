@@ -66,13 +66,13 @@ final class LiquidLens extends Drawable {
     private RuntimeShader shader;
     private final LiveBackdrop live;
     private Bitmap wallpaper;
-    private float position,velocity,target,entrance=1f,entranceScale=1f;
+    private float position,velocity,target;
+    private float entrance=1f;
     private long pressedAt;
     private final Runnable release=()->{target=0f;startSpring();};
     private long last;
     private boolean down,running;
     private int alpha=255;
-    private ValueAnimator opening;
     private static boolean reportedFailure;
     private final Runnable frame=new Runnable(){
         @Override public void run(){
@@ -118,30 +118,15 @@ final class LiquidLens extends Drawable {
         }
         invalidateSelf();
     }
-    void reveal(long delay){
-        if(opening!=null)opening.cancel();
+    void reveal(int row,int col){
         visuals.style();
-        if(!ValueAnimator.areAnimatorsEnabled()){
-            entrance=1;entranceScale=1;visuals.reset();invalidateSelf();return;
-        }
-        entrance=0;entranceScale=0.74f;
-        visuals.entrance(0f,entranceScale);
-        opening=ValueAnimator.ofFloat(0f,1f);
-        opening.setStartDelay(delay);opening.setDuration(430L);
-        opening.setInterpolator(new android.view.animation.LinearInterpolator());
-        opening.addUpdateListener(a->{
-            float t=(Float)a.getAnimatedValue();
-            entrance=Math.min(1f,t*5f);
-            entranceScale= t>=1f?1f:(float)(1.0-0.26*Math.exp(-5.0*t)*Math.cos(12.0*t));
-            visuals.entrance(entrance,entranceScale);
-            invalidateSelf();
-        });
-        opening.start();invalidateSelf();
+        OpeningMotion.play(host,row,col);
+        invalidateSelf();
     }
     void stop(){
         running=false;host.removeCallbacks(frame);host.removeCallbacks(release);
-        if(opening!=null)opening.cancel();
-        position=0;velocity=0;target=0;down=false;entrance=1;entranceScale=1;visuals.reset();invalidateSelf();
+        if(host.getAnimation() instanceof OpeningMotion)host.clearAnimation();
+        position=0;velocity=0;target=0;down=false;entrance=1;visuals.restore();invalidateSelf();
     }
     private void startSpring(){
         if(!ValueAnimator.areAnimatorsEnabled()){position=target;velocity=0;invalidateSelf();return;}
@@ -172,8 +157,8 @@ final class LiquidLens extends Drawable {
         Rect bounds=getBounds();if(bounds.isEmpty())return;
         float p=Math.max(0f,Math.min(1f,position));
         float x=bounds.exactCenterX(),y=bounds.exactCenterY();
-        float radius=KeyVisuals.baseRadius(host,bounds.width(),bounds.height())
-            *(1f+0.14f*position)*entranceScale;
+        float base=KeyVisuals.baseRadius(host,bounds.width(),bounds.height());
+        float radius=base*(1f+0.18f*position);
         radius=Math.min(radius,Math.min(bounds.width(),bounds.height())*0.49f);
         if(radius<=0)return;
         float px=Math.max(1f,host.getResources().getDisplayMetrics().density);
@@ -189,6 +174,7 @@ final class LiquidLens extends Drawable {
             fallback.setStrokeWidth(Math.max(1f,px*0.65f));
             fallback.setColor(Color.argb((int)(95*entrance*alpha/255f),255,255,255));
             canvas.drawCircle(x,y,radius-1,fallback);
+            visuals.draw(canvas,x,y,base,alpha);
             return;
         }
         if(shader!=null && canvas.isHardwareAccelerated()){
@@ -212,6 +198,7 @@ final class LiquidLens extends Drawable {
                 shader.setFloatUniform("hasWallpaper",wallpaper==null?0f:1f);
                 paint.setAlpha(alpha);
                 canvas.drawCircle(x,y,radius+4f*px,paint);
+                visuals.draw(canvas,x,y,base,alpha);
                 return;
             }catch(Throwable t){disableShader(t);}
         }
@@ -222,6 +209,7 @@ final class LiquidLens extends Drawable {
         fallback.setStyle(Paint.Style.STROKE);fallback.setStrokeWidth(Math.max(1f,radius*0.018f));
         fallback.setColor(Color.argb((int)(120*entrance*alpha/255f),255,255,255));
         canvas.drawCircle(x,y,radius-1,fallback);
+        visuals.draw(canvas,x,y,base,alpha);
     }
     @Override public void setAlpha(int a){alpha=a;invalidateSelf();}
     @Override public void setColorFilter(ColorFilter f){paint.setColorFilter(f);fallback.setColorFilter(f);invalidateSelf();}
