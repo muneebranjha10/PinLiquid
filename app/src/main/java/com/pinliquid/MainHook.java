@@ -27,6 +27,7 @@ public final class MainHook implements IXposedHookLoadPackage {
         Collections.synchronizedMap(new WeakHashMap<>());
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
         if (!"com.android.systemui".equals(p.packageName)) return;
+        ErrorWave.install(p.classLoader, REGISTERED);
         for (String name : ROOTS) {
             try {
                 Class<?> c = XposedHelpers.findClassIfExists(name, p.classLoader);
