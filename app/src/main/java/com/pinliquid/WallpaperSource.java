@@ -25,14 +25,28 @@ final class WallpaperSource {
     private static Bitmap cached;
     private static long at;
     private static Bitmap soften(Bitmap input) {
-        int w=42,h=Math.max(1,Math.round(w*input.getHeight()/(float)input.getWidth()));
-        Bitmap tiny=Bitmap.createScaledBitmap(input,w,h,true);
-        Bitmap soft=Bitmap.createBitmap(input.getWidth(),input.getHeight(),Bitmap.Config.ARGB_8888);
-        Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);
-        ColorMatrix cm=new ColorMatrix(new float[]{0.64f,0,0,0,0, 0,0.64f,0,0,0, 0,0,0.64f,0,0, 0,0,0,1,0});
-        p.setColorFilter(new ColorMatrixColorFilter(cm));
-        new Canvas(soft).drawBitmap(tiny,null,new android.graphics.Rect(0,0,soft.getWidth(),soft.getHeight()),p);
-        return soft;
+        int w=input.getWidth(),h=input.getHeight();
+        float sigma=PremiumSpec.BLUR_PX*w/1080f;
+        int radius=Math.max(1,(int)Math.ceil(3*sigma));
+        float[] k=new float[2*radius+1];float sum=0;
+        for(int i=-radius;i<=radius;i++){float v=(float)Math.exp(-i*i/(2*sigma*sigma));k[i+radius]=v;sum+=v;}
+        for(int i=0;i<k.length;i++)k[i]/=sum;
+        int[] src=new int[w*h],tmp=new int[w*h],out=new int[w*h];
+        input.getPixels(src,0,w,0,0,w,h);
+        for(int pass=0;pass<2;pass++){
+            int[] from=pass==0?src:tmp,to=pass==0?tmp:out;
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                float rr=0,gg=0,bb=0;
+                for(int d=-radius;d<=radius;d++){
+                    int xx=pass==0?Math.max(0,Math.min(w-1,x+d)):x;
+                    int yy=pass==1?Math.max(0,Math.min(h-1,y+d)):y;
+                    int c=from[yy*w+xx];float v=k[d+radius];rr+=android.graphics.Color.red(c)*v;gg+=android.graphics.Color.green(c)*v;bb+=android.graphics.Color.blue(c)*v;
+                }
+                float a=pass==1?1-PremiumSpec.SCRIM:1;
+                to[y*w+x]=android.graphics.Color.rgb(Math.min(255,Math.round(rr*a)),Math.min(255,Math.round(gg*a)),Math.min(255,Math.round(bb*a)));
+            }
+        }
+        return Bitmap.createBitmap(out,w,h,Bitmap.Config.ARGB_8888);
     }
     static void load(Context context, Callback cb) {
         Context ctx = context.getApplicationContext();
@@ -58,7 +72,7 @@ final class WallpaperSource {
                     int h=Math.max(1,Math.round(w*raw.getHeight()/(float)raw.getWidth()));
                     Bitmap small=Bitmap.createScaledBitmap(raw,w,h,true);
                     Bitmap out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
-                    ColorMatrix sat=new ColorMatrix();sat.setSaturation(1.37f);
+                    ColorMatrix sat=new ColorMatrix();sat.setSaturation(1f);
                     Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);
                     p.setColorFilter(new ColorMatrixColorFilter(sat));
                     new Canvas(out).drawBitmap(small,0,0,p);

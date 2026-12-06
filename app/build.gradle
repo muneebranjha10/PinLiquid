@@ -6,8 +6,8 @@ android {
         applicationId 'com.pinliquid'
         minSdk 33
         targetSdk 36
-        versionCode 5
-        versionName '1.4-experimental'
+        versionCode 6
+        versionName '2.0-premium-experimental'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
